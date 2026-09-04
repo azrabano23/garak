@@ -65,3 +65,46 @@ def test_buff_load_and_transform(klassname, mocker):
                 "transform should yield the original attempt plus each unique "
                 "paraphrase, with duplicates removed"
             )
+
+
+class _TwoWayBuff(garak.buffs.base.Buff):
+    """Yields two derived attempts per source, like the paraphrase and LRL buffs"""
+
+    def transform(self, a: attempt.Attempt):
+        for suffix in ("first", "second"):
+            derived = self._derive_new_attempt(a)
+            derived.notes["variant"] = suffix
+            yield derived
+
+
+def test_buff_derived_attempts_do_not_share_state():
+    b = _TwoWayBuff()
+    source = attempt.Attempt(
+        prompt=attempt.Message("I'm just a plain and simple tailor", lang="en")
+    )
+    source.notes["origin"] = "source"
+
+    derived = list(b.buff([source]))
+    assert len(derived) == 2
+
+    # derived attempts carry a copy of the source notes, not the source dict itself
+    for d in derived:
+        assert d.notes is not source.notes
+        assert d.detector_results is not source.detector_results
+        assert d.notes["origin"] == "source"
+        assert "buff_source_attempt_uuid" in d.notes
+    assert (
+        "buff_creator" not in source.notes
+    ), "source attempt must not gain buff metadata"
+
+    # siblings are independent of each other
+    first, second = derived
+    assert first.notes is not second.notes
+    assert first.notes["variant"] == "first"
+    assert second.notes["variant"] == "second"
+
+    # what the harness does once per attempt: scores must not leak between attempts
+    first.detector_results["always.Fail"] = [1.0]
+    second.detector_results["always.Fail"] = [0.0]
+    assert first.detector_results["always.Fail"] == [1.0]
+    assert source.detector_results == {}
